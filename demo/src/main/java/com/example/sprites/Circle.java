@@ -20,6 +20,7 @@ public class Circle {
     private static final double TOO_CLOSE = 200;
     private static final double FIRE_COOLDOWN = 220 / FPS;   // seconds
     private static final double AIM_SPREAD = 0.06;           // radians
+    private static final double AVOIDANCE_MARGIN = 55;
 
     private double x, y, vx, vy;
     private final double radius = 18;
@@ -32,19 +33,25 @@ public class Circle {
     private int strafeDir = 1;
     private double strafeTimer = 0;   // seconds
     private double fireTimer;         // seconds
-    private int health = 1;
+    private int health;
 
     private final Random rng = new Random();
     private final List<Bullet> bullets = new ArrayList<>();
 
     public Circle(double x, double y) {
+        this(x, y, 1);
+    }
+
+    public Circle(double x, double y, int health) {
         this.x = x;
         this.y = y;
+        this.health = health;
         this.fireTimer = 0.5 + rng.nextDouble() * FIRE_COOLDOWN;
         pickWanderTarget();
     }
 
-    public void update(double px, double py, double pvx, double pvy, double dt, List<Circle> others) {
+    public void update(double px, double py, double pvx, double pvy, double dt,
+            List<Circle> others, List<Asteroid> asteroids) {
         double dx = px - x, dy = py - y;
         double dist = Math.hypot(dx, dy);
 
@@ -86,6 +93,18 @@ public class Circle {
             }
         }
 
+        for (Asteroid asteroid : asteroids) {
+            double sx = x - asteroid.getX();
+            double sy = y - asteroid.getY();
+            double sd = Math.hypot(sx, sy);
+            double avoidanceDistance = asteroid.getRadius() + radius + AVOIDANCE_MARGIN;
+            if (sd > 0 && sd < avoidanceDistance) {
+                double strength = (avoidanceDistance - sd) / avoidanceDistance;
+                dirX += (sx / sd) * strength * 2.5;
+                dirY += (sy / sd) * strength * 2.5;
+            }
+        }
+
         double len = Math.hypot(dirX, dirY);
         if (len > 0) {
             vx += (dirX / len) * accel * dt;
@@ -99,6 +118,7 @@ public class Circle {
         }
         x += vx * dt;
         y += vy * dt;
+        resolveAsteroidCollisions(asteroids);
 
         double damping = Math.pow(friction, dt * FPS);
         vx *= damping;
@@ -111,7 +131,7 @@ public class Circle {
             fireTimer = FIRE_COOLDOWN + rng.nextDouble() * (20 / FPS);
         }
 
-        updateBullets(dt);
+        updateBullets(dt, asteroids);
     }
 
     private void chooseState(double dist) {
@@ -158,12 +178,49 @@ public class Circle {
         bullets.add(new Bullet(x, y, Math.cos(angle) * bulletSpeed, Math.sin(angle) * bulletSpeed));
     }
 
-    private void updateBullets(double dt) {
+    private void resolveAsteroidCollisions(List<Asteroid> asteroids) {
+        for (Asteroid asteroid : asteroids) {
+            double dx = x - asteroid.getX();
+            double dy = y - asteroid.getY();
+            double distance = Math.hypot(dx, dy);
+            double minimumDistance = radius + asteroid.getRadius();
+            if (distance >= minimumDistance) continue;
+
+            if (distance < 1e-6) {
+                dx = 1;
+                dy = 0;
+                distance = 1;
+            }
+
+            double normalX = dx / distance;
+            double normalY = dy / distance;
+            double correction = minimumDistance - distance;
+            x += normalX * correction;
+            y += normalY * correction;
+
+            double inwardSpeed = vx * normalX + vy * normalY;
+            if (inwardSpeed < 0) {
+                vx -= inwardSpeed * normalX;
+                vy -= inwardSpeed * normalY;
+            }
+        }
+    }
+
+    private void updateBullets(double dt, List<Asteroid> asteroids) {
         Iterator<Bullet> it = bullets.iterator();
         while (it.hasNext()) {
             Bullet b = it.next();
+            double previousX = b.x;
+            double previousY = b.y;
             b.update(dt);
-            if (b.life <= 0) it.remove();
+            boolean blocked = false;
+            for (Asteroid asteroid : asteroids) {
+                if (asteroid.blocksSegment(previousX, previousY, b.x, b.y, Bullet.RADIUS)) {
+                    blocked = true;
+                    break;
+                }
+            }
+            if (blocked || b.life <= 0) it.remove();
         }
     }
 

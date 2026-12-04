@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 
+import com.example.sprites.Asteroid;
 import com.example.sprites.Circle;
 import com.example.sprites.Triangle;
 
@@ -19,7 +20,10 @@ import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.input.ScrollEvent;
 import javafx.scene.layout.Pane;
+import javafx.scene.media.Media;
+import javafx.scene.media.MediaPlayer;
 import javafx.scene.paint.Color;
+import javafx.scene.shape.StrokeLineCap;
 import javafx.scene.text.Font;
 import javafx.scene.text.FontPosture;
 import javafx.scene.text.FontWeight;
@@ -31,17 +35,25 @@ public class App extends Application {
     window win = new window();
     private final Set<KeyCode> activeKeys = new HashSet<>();
     private final Star[] stars = createStars();
+    private final List<Asteroid> asteroids = new ArrayList<>();
     private final List<Circle> mobs = new ArrayList<>();
     private final List<PlayerBullet> playerBullets = new ArrayList<>();
+    private long asteroidRegionX = Long.MIN_VALUE;
+    private long asteroidRegionY = Long.MIN_VALUE;
     private Circle target;
+    private MediaPlayer backgroundMusic;
     private boolean shootRequested;
     private double playerFireCooldown;
     private double zoom = 1.0;
+    private int currentWave = 1;
     private static final double MIN_ZOOM = 0.5;
     private static final double MAX_ZOOM = 2.5;
     private static final double GRID_SPACING = 120.0;
     private static final double STAR_PARALLAX = 0.35;
     private static final int INITIAL_CIRCLE_COUNT = 10;
+    private static final int ADDITIONAL_CIRCLES_PER_WAVE = 3;
+    private static final double ASTEROID_CELL_SIZE = 360.0;
+    private static final int ASTEROID_CELL_RADIUS = 5;
     private static final int PLAYER_MAX_HEALTH = 100;
     private static final int CIRCLE_DAMAGE = 5;
     private static final double PLAYER_DAMAGE_COOLDOWN = 0.75;
@@ -56,6 +68,9 @@ public class App extends Application {
     public void start(Stage stage) {
         Canvas canvas = new Canvas(win.window_width, win.window_height);
         GraphicsContext gc = canvas.getGraphicsContext2D();
+        Canvas sprintEffectCanvas = new Canvas(win.window_width, win.window_height);
+        GraphicsContext sprintEffectGc = sprintEffectCanvas.getGraphicsContext2D();
+        sprintEffectCanvas.setMouseTransparent(true);
 
         Triangle triangle = new Triangle(
                 (win.window_width - 100) / 4.0,
@@ -70,7 +85,7 @@ public class App extends Application {
 
         text.setStrokeWidth(0.5);
 
-        Pane root = new Pane(canvas, triangle, text);
+        Pane root = new Pane(canvas, triangle, sprintEffectCanvas, text);
         root.setPrefSize(win.window_width, win.window_height);
 
         root.setFocusTraversable(true);
@@ -97,8 +112,10 @@ public class App extends Application {
         stage.show();
         root.requestFocus();
 
+        updateAsteroidsNear(triangle);
         spawnMobs(triangle);
         target = findNearestTarget(triangle);
+        startBackgroundMusic();
 
         new AnimationTimer() {
             @Override
@@ -109,19 +126,20 @@ public class App extends Application {
                 if (!gameOver) {
  										updatePlayer(triangle, dt);
 										updateMobs(triangle, dt);
-										ensureTarget(triangle);
 										firePlayerBullet(triangle, dt);
 										updatePlayerBullets(dt);
+										startNextWaveIfCleared(triangle);
+										ensureTarget(triangle);
                 }
 
-                render(gc, triangle, now);
+                render(gc, sprintEffectGc, triangle, now);
                 if (gameOver) {
                     text.setText("Ship destroyed - press R to restart");
                     text.setFill(Color.ORANGERED);
                 } else {
                     text.setText(String.format(
-                            "HP: %d/%d   Speed: %.2f   Target: %d/%d   Zoom: %.0f%%   Q/E: target   Space: shoot   Scroll: zoom",
-                            playerHealth, PLAYER_MAX_HEALTH, triangle.getSpeed(),
+                            "Wave: %d   HP: %d/%d   Speed: %.2f   Target: %d/%d   Zoom: %.0f%%   Q/E: target   Space: shoot   Shift: sprint   Scroll: zoom",
+                            currentWave, playerHealth, PLAYER_MAX_HEALTH, triangle.getSpeed(),
                             target == null ? 0 : mobs.indexOf(target) + 1, mobs.size(), zoom * 100));
                     text.setFill(Color.WHITE);
                 }
@@ -129,36 +147,99 @@ public class App extends Application {
         }.start();
     }
 
+    private void startBackgroundMusic() {
+        var musicUrl = App.class.getResource("/com/example/music/nebula.mp3");
+        if (musicUrl == null) {
+            throw new IllegalStateException("Missing background music resource: /com/example/music/nebula.mp3");
+        }
+
+        MediaPlayer player = new MediaPlayer(new Media(musicUrl.toExternalForm()));
+        player.setCycleCount(MediaPlayer.INDEFINITE);
+        player.setVolume(0.25);
+        player.setOnReady(player::play);
+        player.setOnError(() -> {
+            Throwable error = player.getError();
+            System.err.println("Background music playback failed: "
+                    + (error == null ? "unknown media error" : error.getMessage()));
+        });
+        backgroundMusic = player;
+    }
+
     private void spawnMobs(Triangle triangle) {
         Random spawnRng = new Random();
-        for (int i = 0; i < INITIAL_CIRCLE_COUNT; i++) {
+        int circleCount = INITIAL_CIRCLE_COUNT + (currentWave - 1) * ADDITIONAL_CIRCLES_PER_WAVE;
+        int circleHealth = currentWave;
+        for (int i = 0; i < circleCount; i++) {
             double angle = spawnRng.nextDouble() * Math.PI * 2;
-            double distance = 230 + spawnRng.nextDouble() * 80;
+            double distance = 400 + spawnRng.nextDouble() * 250;
             mobs.add(new Circle(
                     triangle.getWorldX() + 25 + Math.cos(angle) * distance,
-                    triangle.getWorldY() + 25 + Math.sin(angle) * distance));
+                    triangle.getWorldY() + 25 + Math.sin(angle) * distance,
+                    circleHealth));
+        }
+    }
+
+    private void updateAsteroidsNear(Triangle triangle) {
+        long centerCellX = (long) Math.floor((triangle.getWorldX() + 25) / ASTEROID_CELL_SIZE);
+        long centerCellY = (long) Math.floor((triangle.getWorldY() + 25) / ASTEROID_CELL_SIZE);
+        if (centerCellX == asteroidRegionX && centerCellY == asteroidRegionY) return;
+
+        asteroidRegionX = centerCellX;
+        asteroidRegionY = centerCellY;
+        asteroids.clear();
+        for (long cellX = centerCellX - ASTEROID_CELL_RADIUS;
+                cellX <= centerCellX + ASTEROID_CELL_RADIUS; cellX++) {
+            for (long cellY = centerCellY - ASTEROID_CELL_RADIUS;
+                    cellY <= centerCellY + ASTEROID_CELL_RADIUS; cellY++) {
+                long seed = cellX * 73856093L ^ cellY * 19349663L;
+                Random cellRng = new Random(seed);
+                if (cellRng.nextDouble() < 0.58) continue;
+
+                double x = (cellX + 0.5) * ASTEROID_CELL_SIZE
+                        + (cellRng.nextDouble() - 0.5) * 130;
+                double y = (cellY + 0.5) * ASTEROID_CELL_SIZE
+                        + (cellRng.nextDouble() - 0.5) * 130;
+                double radius = 36 + cellRng.nextDouble() * 38;
+                asteroids.add(new Asteroid(x, y, radius, cellRng));
+            }
+        }
+    }
+
+    private void startNextWaveIfCleared(Triangle triangle) {
+        if (mobs.isEmpty() && !gameOver) {
+            currentWave++;
+            spawnMobs(triangle);
         }
     }
 
     private void restartGame(Triangle triangle) {
         playerHealth = PLAYER_MAX_HEALTH;
+        currentWave = 1;
         playerDamageCooldown = 0;
         playerFireCooldown = 0;
         shootRequested = false;
         gameOver = false;
         playerBullets.clear();
         mobs.clear();
+        asteroidRegionX = Long.MIN_VALUE;
+        asteroidRegionY = Long.MIN_VALUE;
+        updateAsteroidsNear(triangle);
         spawnMobs(triangle);
         target = findNearestTarget(triangle);
     }
 
 		private void updatePlayer(Triangle triangle, double dt) {
+                updateAsteroidsNear(triangle);
 				if (activeKeys.contains(KeyCode.W)) triangle.moveUp();
 				if (activeKeys.contains(KeyCode.S)) triangle.moveDown();
 				if (activeKeys.contains(KeyCode.A)) triangle.moveLeft();
 				if (activeKeys.contains(KeyCode.D)) triangle.moveRight();
 
+                triangle.setSprintRequested(activeKeys.contains(KeyCode.SHIFT));
 				triangle.updateMovement(dt);
+                for (Asteroid asteroid : asteroids) {
+                    triangle.resolveCircleCollision(asteroid.getX(), asteroid.getY(), asteroid.getRadius());
+                }
 				triangle.updateRotation(dt);
 
 				triangle.setTranslateX(win.window_width / 2.0 - 25.0);
@@ -179,7 +260,7 @@ public class App extends Application {
 				double py = triangle.getWorldY() + 25.0;
 
 				for (Circle mob : mobs) {
-						mob.update(px, py, triangle.getVx(), triangle.getVy(), dt, mobs);
+						mob.update(px, py, triangle.getVx(), triangle.getVy(), dt, mobs, asteroids);
 						int hits = mob.checkBulletHits(px, py, 20);
 						if (hits > 0 && playerDamageCooldown == 0) {
 								playerHealth = Math.max(0, playerHealth - CIRCLE_DAMAGE);
@@ -260,6 +341,8 @@ public class App extends Application {
 						double dx = bullet.target.getX() - bullet.x;
 						double dy = bullet.target.getY() - bullet.y;
 						double distance = Math.hypot(dx, dy);
+                        double previousX = bullet.x;
+                        double previousY = bullet.y;
 						if (distance > 0) {
 								bullet.vx = dx / distance * PlayerBullet.SPEED;
 								bullet.vy = dy / distance * PlayerBullet.SPEED;
@@ -268,7 +351,16 @@ public class App extends Application {
 						bullet.y += bullet.vy * dt;
 						bullet.life -= dt;
 
-						if (Math.hypot(bullet.x - bullet.target.getX(), bullet.y - bullet.target.getY())
+                        boolean blocked = false;
+                        for (Asteroid asteroid : asteroids) {
+                            if (asteroid.blocksSegment(previousX, previousY, bullet.x, bullet.y, PlayerBullet.RADIUS)) {
+                                blocked = true;
+                                break;
+                            }
+                        }
+						if (blocked) {
+								bullets.remove();
+						} else if (Math.hypot(bullet.x - bullet.target.getX(), bullet.y - bullet.target.getY())
 										<= bullet.target.getRadius() + PlayerBullet.RADIUS) {
 								bullet.target.damage(1);
 								bullets.remove();
@@ -278,7 +370,7 @@ public class App extends Application {
 				}
 		}
 
-    private void render(GraphicsContext gc, Triangle triangle, long now) {
+    private void render(GraphicsContext gc, GraphicsContext sprintEffectGc, Triangle triangle, long now) {
         gc.setFill(Color.rgb(3, 5, 20));
         gc.fillRect(0, 0, win.window_width, win.window_height);
 
@@ -304,9 +396,14 @@ public class App extends Application {
                     bullet.y - cameraY - PlayerBullet.RADIUS,
                     PlayerBullet.RADIUS * 2, PlayerBullet.RADIUS * 2);
         }
+        for (Asteroid asteroid : asteroids) {
+            asteroid.draw(gc, cameraX, cameraY);
+        }
         gc.restore();
 
         drawHealthBar(gc);
+        drawSprintBar(gc, triangle);
+        drawShipSprintEffect(sprintEffectGc, triangle, time);
     }
 
     private void drawHealthBar(GraphicsContext gc) {
@@ -324,6 +421,60 @@ public class App extends Application {
         gc.setStroke(Color.LIGHTGRAY);
         gc.setLineWidth(1);
         gc.strokeRoundRect(x, y, width, height, 6, 6);
+    }
+
+    private void drawSprintBar(GraphicsContext gc, Triangle triangle) {
+        double x = 20;
+        double y = 82;
+        double width = 200;
+        double height = 12;
+
+        gc.setFill(Color.LIGHTGRAY);
+        gc.fillText("SPRINT", x, y + height - 1);
+        gc.setFill(Color.rgb(25, 34, 48, 0.95));
+        gc.fillRoundRect(x + 50, y, width - 50, height, 6, 6);
+        gc.setFill(triangle.isSprinting() ? Color.CYAN : Color.DODGERBLUE);
+        gc.fillRoundRect(x + 50, y, (width - 50) * triangle.getSprintEnergyRatio(), height, 6, 6);
+        gc.setStroke(Color.LIGHTGRAY);
+        gc.setLineWidth(1);
+        gc.strokeRoundRect(x + 50, y, width - 50, height, 6, 6);
+    }
+
+    private void drawShipSprintEffect(GraphicsContext gc, Triangle triangle, double time) {
+        gc.clearRect(0, 0, win.window_width, win.window_height);
+        if (gameOver || !triangle.isSprinting()) return;
+
+        double pulse = 0.65 + 0.35 * Math.sin(time * 18);
+        gc.save();
+        gc.translate(win.window_width / 2.0, win.window_height / 2.0);
+        gc.rotate(triangle.getRotate());
+        gc.scale(zoom, zoom);
+        gc.translate(-25, -25);
+
+        gc.beginPath();
+        gc.moveTo(0, 0);
+        gc.lineTo(25, 50);
+        gc.lineTo(50, 0);
+        gc.closePath();
+        gc.clip();
+
+        gc.setLineCap(StrokeLineCap.ROUND);
+        gc.setStroke(Color.rgb(30, 190, 255, 0.35 * pulse));
+        gc.setLineWidth(6);
+        gc.strokeLine(25, 7, 25, 43);
+        gc.setStroke(Color.rgb(220, 250, 255, 0.9 * pulse));
+        gc.setLineWidth(1.8);
+        gc.strokeLine(25, 7, 25, 43);
+
+        for (int i = 0; i < 3; i++) {
+            double y = 8 + (time * 28 + i * 11) % 32;
+            double halfWidth = (50 - y) / 2.0 - 3;
+            gc.setStroke(Color.rgb(175, 240, 255, 0.8 * pulse));
+            gc.setLineWidth(2.2);
+            gc.strokeLine(25 - halfWidth, y, 25 + halfWidth, y);
+        }
+
+        gc.restore();
     }
 
     private void drawStars(GraphicsContext gc, double cameraX, double cameraY, double time) {
@@ -443,6 +594,15 @@ public class App extends Application {
             this.target = target;
             this.vx = vx;
             this.vy = vy;
+        }
+    }
+
+    @Override
+    public void stop() {
+        if (backgroundMusic != null) {
+            backgroundMusic.stop();
+            backgroundMusic.dispose();
+            backgroundMusic = null;
         }
     }
 
