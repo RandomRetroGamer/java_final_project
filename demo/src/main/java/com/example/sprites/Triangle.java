@@ -14,6 +14,10 @@ import javafx.scene.shape.Polygon;
 public class Triangle extends Polygon {
 
     private static final double FPS = 60.0;
+    private static final double MAX_SPRINT_ENERGY = 2.5;
+    private static final double SPRINT_RECOVERY_RATE = 0.8;
+    private static final double SPRINT_SPEED_MULTIPLIER = 1.7;
+    private static final double SPRINT_ACCELERATION_MULTIPLIER = 1.5;
 
     private double vx = 0.0;
     private double vy = 0.0;
@@ -27,6 +31,9 @@ public class Triangle extends Polygon {
     // direction keys held this frame (-1, 0, or 1 on each axis after combining)
     private int inputX = 0;
     private int inputY = 0;
+    private double sprintEnergy = MAX_SPRINT_ENERGY;
+    private boolean sprintRequested;
+    private boolean sprinting;
 
     specs s = new specs();
     upgrades u = new upgrades();
@@ -60,14 +67,28 @@ public class Triangle extends Polygon {
     public void moveUp()    { inputY -= 1; }
     public void moveRight() { inputX += 1; }
 
+    public void setSprintRequested(boolean sprintRequested) {
+        this.sprintRequested = sprintRequested;
+    }
+
     public void updateMovement(double dt) {
-        vx += inputX * acceleration * dt;
-        vy += inputY * acceleration * dt;
+        sprinting = sprintRequested && (inputX != 0 || inputY != 0) && sprintEnergy > 0;
+        if (sprinting) {
+            sprintEnergy = Math.max(0, sprintEnergy - dt);
+        } else {
+            sprintEnergy = Math.min(MAX_SPRINT_ENERGY, sprintEnergy + SPRINT_RECOVERY_RATE * dt);
+        }
+
+        double accelerationMultiplier = sprinting ? SPRINT_ACCELERATION_MULTIPLIER : 1.0;
+        double speedMultiplier = sprinting ? SPRINT_SPEED_MULTIPLIER : 1.0;
+        vx += inputX * acceleration * accelerationMultiplier * dt;
+        vy += inputY * acceleration * accelerationMultiplier * dt;
 
         double currentSpeed = Math.hypot(vx, vy);
-        if (currentSpeed > maxSpeed) {
-            vx = (vx / currentSpeed) * maxSpeed;
-            vy = (vy / currentSpeed) * maxSpeed;
+        double movementMaxSpeed = maxSpeed * speedMultiplier;
+        if (currentSpeed > movementMaxSpeed) {
+            vx = (vx / currentSpeed) * movementMaxSpeed;
+            vy = (vy / currentSpeed) * movementMaxSpeed;
         }
 
         worldX += vx * dt;
@@ -88,6 +109,14 @@ public class Triangle extends Polygon {
         return Math.hypot(vx, vy);
     }
 
+    public double getSprintEnergyRatio() {
+        return sprintEnergy / MAX_SPRINT_ENERGY;
+    }
+
+    public boolean isSprinting() {
+        return sprinting;
+    }
+
     public double getVx() {
         return vx;
     }
@@ -102,6 +131,36 @@ public class Triangle extends Polygon {
 
     public double getWorldY() {
         return worldY;
+    }
+
+    public void resolveCircleCollision(double obstacleX, double obstacleY, double obstacleRadius) {
+        double playerX = worldX + 25;
+        double playerY = worldY + 25;
+        double dx = playerX - obstacleX;
+        double dy = playerY - obstacleY;
+        double distance = Math.hypot(dx, dy);
+        double minimumDistance = obstacleRadius + 25;
+        if (distance >= minimumDistance) return;
+
+        if (distance < 1e-6) {
+            dx = 1;
+            dy = 0;
+            distance = 1;
+        }
+
+        double normalX = dx / distance;
+        double normalY = dy / distance;
+        double correction = minimumDistance - distance;
+        worldX += normalX * correction;
+        worldY += normalY * correction;
+
+        double inwardSpeed = vx * normalX + vy * normalY;
+        if (inwardSpeed < 0) {
+            vx -= inwardSpeed * normalX;
+            vy -= inwardSpeed * normalY;
+        }
+        setTranslateX(worldX);
+        setTranslateY(worldY);
     }
 
     // Must run after updateMovement(dt) in the same frame, because it consumes
