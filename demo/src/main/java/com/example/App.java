@@ -10,6 +10,11 @@ import java.util.Set;
 import com.example.sprites.Asteroid;
 import com.example.sprites.Circle;
 import com.example.sprites.Triangle;
+import com.example.sprites.Diamond;
+import com.example.sprites.Hexagon;
+import com.example.sprites.Octagon;
+import com.example.sprites.StarBurst;
+import com.example.sprites.Enemy;
 
 import javafx.animation.AnimationTimer;
 import javafx.application.Application;
@@ -36,11 +41,11 @@ public class App extends Application {
     private final Set<KeyCode> activeKeys = new HashSet<>();
     private final Star[] stars = createStars();
     private final List<Asteroid> asteroids = new ArrayList<>();
-    private final List<Circle> mobs = new ArrayList<>();
+    private final List<Enemy> mobs = new ArrayList<>();
     private final List<PlayerBullet> playerBullets = new ArrayList<>();
     private long asteroidRegionX = Long.MIN_VALUE;
     private long asteroidRegionY = Long.MIN_VALUE;
-    private Circle target;
+    private Enemy target;
     private MediaPlayer backgroundMusic;
     private boolean shootRequested;
     private double playerFireCooldown;
@@ -63,7 +68,11 @@ public class App extends Application {
     private boolean gameOver;
 		private long lastFrameNanos = -1;
 		private static final double MAX_DT = 0.05; 
-
+		private static final double ARROW_EDGE_MARGIN = 40;   // how far inside the window edge arrows sit
+		private static final double ARROW_SIZE = 14;          // arrow length 
+		private static final int WAVES_PER_NEW_ENEMY = 1;
+    private static final int ENEMY_KINDS = 5;
+																													
     @Override
     public void start(Stage stage) {
         Canvas canvas = new Canvas(win.window_width, win.window_height);
@@ -77,7 +86,7 @@ public class App extends Application {
                 (win.window_height - 100) / 4.0,
                 Color.LIGHTBLUE);
 
-        Text text = new Text(20, 40, String.format("Speed: %.2f", triangle.getSpeed()));
+				Text text = new Text(0, 40, "");
         text.setFont(Font.font("Arial", FontWeight.BOLD, FontPosture.REGULAR, 14));
 
         text.setFill(Color.WHITE);
@@ -126,10 +135,10 @@ public class App extends Application {
                 if (!gameOver) {
  										updatePlayer(triangle, dt);
 										updateMobs(triangle, dt);
+										ensureTarget(triangle);
 										firePlayerBullet(triangle, dt);
 										updatePlayerBullets(dt);
 										startNextWaveIfCleared(triangle);
-										ensureTarget(triangle);
                 }
 
                 render(gc, sprintEffectGc, triangle, now);
@@ -137,11 +146,14 @@ public class App extends Application {
                     text.setText("Ship destroyed - press R to restart");
                     text.setFill(Color.ORANGERED);
                 } else {
-                    text.setText(String.format(
-                            "Wave: %d   HP: %d/%d   Speed: %.2f   Target: %d/%d   Zoom: %.0f%%   Q/E: target   Space: shoot   Shift: sprint   Scroll: zoom",
-                            currentWave, playerHealth, PLAYER_MAX_HEALTH, triangle.getSpeed(),
-                            target == null ? 0 : mobs.indexOf(target) + 1, mobs.size(), zoom * 100));
+                    text.setText(String.format("Wave: %d   Targets left: %d",
+                            currentWave, mobs.size()));
                     text.setFill(Color.WHITE);
+
+                    // Anchor to the top-right corner
+                    double textWidth = text.getLayoutBounds().getWidth();
+                    text.setX(win.window_width - textWidth - 20);
+                    text.setY(40);
                 }
             }
         }.start();
@@ -167,16 +179,27 @@ public class App extends Application {
 
     private void spawnMobs(Triangle triangle) {
         Random spawnRng = new Random();
-        int circleCount = INITIAL_CIRCLE_COUNT + (currentWave - 1) * ADDITIONAL_CIRCLES_PER_WAVE;
-        int circleHealth = currentWave;
-        for (int i = 0; i < circleCount; i++) {
+        int enemyCount = INITIAL_CIRCLE_COUNT + (currentWave - 1) * ADDITIONAL_CIRCLES_PER_WAVE;
+        // Wave 1-3: 1 kind, wave 4-6: 2 kinds, ... capped at ENEMY_KINDS
+        int unlockedKinds = Math.min(ENEMY_KINDS, 1 + (currentWave - 1) / WAVES_PER_NEW_ENEMY);
+        for (int i = 0; i < enemyCount; i++) {
             double angle = spawnRng.nextDouble() * Math.PI * 2;
             double distance = 400 + spawnRng.nextDouble() * 250;
-            mobs.add(new Circle(
-                    triangle.getWorldX() + 25 + Math.cos(angle) * distance,
-                    triangle.getWorldY() + 25 + Math.sin(angle) * distance,
-                    circleHealth));
+            double x = triangle.getWorldX() + 25 + Math.cos(angle) * distance;
+            double y = triangle.getWorldY() + 25 + Math.sin(angle) * distance;
+            int kind = spawnRng.nextInt(unlockedKinds);
+            mobs.add(createEnemy(kind, x, y, currentWave));
         }
+    }
+
+    private Enemy createEnemy(int kind, double x, double y, int wave) {
+        return switch (kind) {
+            case 1 -> new Diamond(x, y, wave);
+            case 2 -> new Hexagon(x, y, wave);
+            case 3 -> new StarBurst(x, y, wave);
+            case 4 -> new Octagon(x, y, wave);
+            default -> new Circle(x, y, wave);
+        };
     }
 
     private void updateAsteroidsNear(Triangle triangle) {
@@ -259,7 +282,7 @@ public class App extends Application {
 				double px = triangle.getWorldX() + 25.0;
 				double py = triangle.getWorldY() + 25.0;
 
-				for (Circle mob : mobs) {
+				for (Enemy mob : mobs) {
 						mob.update(px, py, triangle.getVx(), triangle.getVy(), dt, mobs, asteroids);
 						int hits = mob.checkBulletHits(px, py, 20);
 						if (hits > 0 && playerDamageCooldown == 0) {
@@ -268,7 +291,7 @@ public class App extends Application {
 								gameOver = playerHealth == 0;
 						}
 				}
-				mobs.removeIf(Circle::isDead);
+				mobs.removeIf(Enemy::isDead);
 		}
 
     private void cycleTarget(Triangle triangle, int direction) {
@@ -288,18 +311,20 @@ public class App extends Application {
     }
 
     private void ensureTarget(Triangle triangle) {
-        if (target == null || !mobs.contains(target)) {
-            target = findNearestTarget(triangle);
+        if (target == null || target.isDead() || !mobs.contains(target)
+                || !isOnScreen(target, triangle)) {
+            target = findNearestOnScreenEnemy(triangle);
         }
     }
 
-    private Circle findNearestTarget(Triangle triangle) {
+    private Enemy findNearestOnScreenEnemy(Triangle triangle) {
         double px = triangle.getWorldX() + 25.0;
         double py = triangle.getWorldY() + 25.0;
-        Circle nearest = null;
+        Enemy nearest = null;
         double nearestDistance = Double.MAX_VALUE;
 
-        for (Circle mob : mobs) {
+        for (Enemy mob : mobs) {
+            if (!isOnScreen(mob, triangle)) continue;
             double distance = Math.hypot(mob.getX() - px, mob.getY() - py);
             if (distance < nearestDistance) {
                 nearest = mob;
@@ -309,25 +334,94 @@ public class App extends Application {
         return nearest;
     }
 
-    private void firePlayerBullet(Triangle triangle, double dt) {
-			if (gameOver) return;
-			if (playerFireCooldown > 0) playerFireCooldown = Math.max(0, playerFireCooldown - dt);
-			if (!shootRequested && (!activeKeys.contains(KeyCode.SPACE) || playerFireCooldown > 0)) return;
-			shootRequested = false;
-			if (target == null || target.isDead()) return;
+    private Enemy findNearestTarget(Triangle triangle) {
+        double px = triangle.getWorldX() + 25.0;
+        double py = triangle.getWorldY() + 25.0;
+        Enemy nearest = null;
+        double nearestDistance = Double.MAX_VALUE;
 
-				double startX = triangle.getWorldX() + 25.0;
-				double startY = triangle.getWorldY() + 25.0;
-				double dx = target.getX() - startX;
-				double dy = target.getY() - startY;
-				double distance = Math.hypot(dx, dy);
-				if (distance == 0) return;
+        for (Enemy mob : mobs) {
+            double distance = Math.hypot(mob.getX() - px, mob.getY() - py);
+            if (distance < nearestDistance) {
+                nearest = mob;
+                nearestDistance = distance;
+            }
+        }
+        return nearest;
+    }
 
-				double speed = PlayerBullet.SPEED;
-				playerBullets.add(new PlayerBullet(startX, startY, target,
-								dx / distance * speed, dy / distance * speed));
-				playerFireCooldown = FIRE_COOLDOWN;
+		private boolean isOnScreen(Enemy mob, Triangle triangle) {
+				double playerX = triangle.getWorldX() + 25.0;
+				double playerY = triangle.getWorldY() + 25.0;
+				// Count a mob as on screen while any part of it is visible
+				double halfW = win.window_width / (2.0 * zoom) + mob.getRadius();
+				double halfH = win.window_height / (2.0 * zoom) + mob.getRadius();
+				return Math.abs(mob.getX() - playerX) <= halfW
+								&& Math.abs(mob.getY() - playerY) <= halfH;
 		}
+
+		private void drawOffscreenIndicators(GraphicsContext gc, Triangle triangle) {
+				double centerX = win.window_width / 2.0;
+				double centerY = win.window_height / 2.0;
+				double playerX = triangle.getWorldX() + 25.0;
+				double playerY = triangle.getWorldY() + 25.0;
+				double maxX = centerX - ARROW_EDGE_MARGIN;
+				double maxY = centerY - ARROW_EDGE_MARGIN;
+
+				for (Enemy mob : mobs) {
+						if (isOnScreen(mob, triangle)) continue;
+
+						// Direction from the player to the mob, in screen space (zoom applied)
+						double dx = (mob.getX() - playerX) * zoom;
+						double dy = (mob.getY() - playerY) * zoom;
+						double len = Math.hypot(dx, dy);
+						if (len == 0) continue;
+						double ux = dx / len;
+						double uy = dy / len;
+
+						// Walk along the ray from the center until it hits the inset edge rectangle
+						double tx = Math.abs(ux) > 1e-9 ? maxX / Math.abs(ux) : Double.MAX_VALUE;
+						double ty = Math.abs(uy) > 1e-9 ? maxY / Math.abs(uy) : Double.MAX_VALUE;
+						double t = Math.min(tx, ty);
+
+						double arrowX = centerX + ux * t;
+						double arrowY = centerY + uy * t;
+						double angle = Math.toDegrees(Math.atan2(uy, ux));
+
+						gc.save();
+						gc.translate(arrowX, arrowY);
+						gc.rotate(angle);
+						gc.setFill(mob == target ? Color.LIME : Color.CRIMSON);
+						gc.setStroke(Color.BLACK);
+						gc.setLineWidth(1.5);
+						double[] xs = { ARROW_SIZE, -ARROW_SIZE * 0.6, -ARROW_SIZE * 0.6 };
+						double[] ys = { 0, -ARROW_SIZE * 0.7, ARROW_SIZE * 0.7 };
+						gc.fillPolygon(xs, ys, 3);
+						gc.strokePolygon(xs, ys, 3);
+						gc.restore();
+				}
+		}
+
+    private void firePlayerBullet(Triangle triangle, double dt) {
+        if (gameOver) return;
+        if (playerFireCooldown > 0) playerFireCooldown = Math.max(0, playerFireCooldown - dt);
+        if (!shootRequested && (!activeKeys.contains(KeyCode.SPACE) || playerFireCooldown > 0)) return;
+        shootRequested = false;
+
+        if (target == null || target.isDead() || !isOnScreen(target, triangle)) return;
+
+        double startX = triangle.getWorldX() + 25.0;
+        double startY = triangle.getWorldY() + 25.0;
+        double dx = target.getX() - startX;
+        double dy = target.getY() - startY;
+        double distance = Math.hypot(dx, dy);
+        if (distance == 0) return;
+
+        double speed = PlayerBullet.SPEED;
+        playerBullets.add(new PlayerBullet(startX, startY, target,
+                dx / distance * speed, dy / distance * speed));
+        playerFireCooldown = FIRE_COOLDOWN;
+    }
 
     private void updatePlayerBullets(double dt) {
 				Iterator<PlayerBullet> bullets = playerBullets.iterator();
@@ -383,10 +477,10 @@ public class App extends Application {
         double cameraY = triangle.getWorldY() + 25.0 - win.window_height / 2.0;
         double time = now / 1_000_000_000.0;
 
-        drawStars(gc, cameraX, cameraY, time);
+        // drawStars(gc, cameraX, cameraY, time);
         drawGrid(gc, triangle);
 
-        for (Circle mob : mobs) {
+        for (Enemy mob : mobs) {
             mob.draw(gc, cameraX, cameraY, mob == target);
         }
 
@@ -401,6 +495,7 @@ public class App extends Application {
         }
         gc.restore();
 
+				drawOffscreenIndicators(gc, triangle);
         drawHealthBar(gc);
         drawSprintBar(gc, triangle);
         drawShipSprintEffect(sprintEffectGc, triangle, time);
@@ -408,7 +503,7 @@ public class App extends Application {
 
     private void drawHealthBar(GraphicsContext gc) {
         double x = 20;
-        double y = 55;
+        double y = 30;
         double width = 200;
         double height = 14;
         double healthRatio = playerHealth / (double) PLAYER_MAX_HEALTH;
@@ -425,7 +520,7 @@ public class App extends Application {
 
     private void drawSprintBar(GraphicsContext gc, Triangle triangle) {
         double x = 20;
-        double y = 82;
+        double y = 62;
         double width = 200;
         double height = 12;
 
@@ -585,10 +680,10 @@ public class App extends Application {
         private double y;
         private double vx;
         private double vy;
-        private final Circle target;
+        private final Enemy target;
         private double life = 3.0f;
 
-        private PlayerBullet(double x, double y, Circle target, double vx, double vy) {
+        private PlayerBullet(double x, double y, Enemy target, double vx, double vy) {
             this.x = x;
             this.y = y;
             this.target = target;
