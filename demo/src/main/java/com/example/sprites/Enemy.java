@@ -86,7 +86,7 @@ public abstract class Enemy {
 
     // ---- shared behavior ----
 
-    public void update(double px, double py, double pvx, double pvy, double dt,
+    public boolean update(double px, double py, double pvx, double pvy, double dt,
             List<Enemy> others, List<Asteroid> asteroids) {
         double dx = px - x, dy = py - y;
         double dist = Math.hypot(dx, dy);
@@ -161,12 +161,14 @@ public abstract class Enemy {
 
         // shooting
         if (fireTimer > 0) fireTimer -= dt;
-        if (state != State.WANDER && dist < SHOOT_RANGE && fireTimer <= 0) {
+        boolean fired = state != State.WANDER && dist < SHOOT_RANGE && fireTimer <= 0;
+        if (fired) {
             shoot(px, py, pvx, pvy);
             fireTimer = fireInterval + rng.nextDouble() * (20 / FPS);
         }
 
         updateBullets(dt, asteroids);
+        return fired;
     }
 
     private void chooseState(double dist) {
