@@ -1,6 +1,7 @@
 package com.example;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -47,6 +48,10 @@ public class App extends Application {
     private long asteroidRegionY = Long.MIN_VALUE;
     private Enemy target;
     private MediaPlayer backgroundMusic;
+    private final List<String> musicTracks = new ArrayList<>(List.of(
+            "nebula.mp3", "retro-ending.mp3", "singularity_action.mp3", "tense_drive.mp3", "warp_drive.mp3"));
+    private int nextTrack;
+    private GameAudio audio;
     private boolean shootRequested;
     private double playerFireCooldown;
     private double zoom = 1.0;
@@ -124,6 +129,7 @@ public class App extends Application {
         updateAsteroidsNear(triangle);
         spawnMobs(triangle);
         target = findNearestTarget(triangle);
+        audio = new GameAudio();
         startBackgroundMusic();
 
         new AnimationTimer() {
@@ -141,6 +147,7 @@ public class App extends Application {
 										startNextWaveIfCleared(triangle);
                 }
 
+                audio.updateBoost(!gameOver && triangle.isSprinting(), triangle.getSprintEnergyRatio());
                 render(gc, sprintEffectGc, triangle, now);
                 if (gameOver) {
                     text.setText("Ship destroyed - press R to restart");
@@ -160,13 +167,24 @@ public class App extends Application {
     }
 
     private void startBackgroundMusic() {
-        var musicUrl = App.class.getResource("/com/example/music/nebula.mp3");
+        Collections.shuffle(musicTracks);
+        playNextTrack();
+    }
+
+    private void playNextTrack() {
+        String track = musicTracks.get(nextTrack);
+        nextTrack = (nextTrack + 1) % musicTracks.size();
+        var musicUrl = App.class.getResource("/com/example/music/" + track);
         if (musicUrl == null) {
-            throw new IllegalStateException("Missing background music resource: /com/example/music/nebula.mp3");
+            throw new IllegalStateException("Missing background music resource: " + track);
         }
 
         MediaPlayer player = new MediaPlayer(new Media(musicUrl.toExternalForm()));
-        player.setCycleCount(MediaPlayer.INDEFINITE);
+        player.setOnEndOfMedia(() -> {
+            if (backgroundMusic != player) return;
+            player.dispose();
+            playNextTrack();
+        });
         player.setVolume(0.25);
         player.setOnReady(player::play);
         player.setOnError(() -> {
@@ -283,7 +301,9 @@ public class App extends Application {
 				double py = triangle.getWorldY() + 25.0;
 
 				for (Enemy mob : mobs) {
-						mob.update(px, py, triangle.getVx(), triangle.getVy(), dt, mobs, asteroids);
+						if (mob.update(px, py, triangle.getVx(), triangle.getVy(), dt, mobs, asteroids)) {
+							audio.playEnemyShot();
+						}
 						int hits = mob.checkBulletHits(px, py, 20);
 						if (hits > 0 && playerDamageCooldown == 0) {
 								playerHealth = Math.max(0, playerHealth - CIRCLE_DAMAGE);
@@ -420,6 +440,7 @@ public class App extends Application {
         double speed = PlayerBullet.SPEED;
         playerBullets.add(new PlayerBullet(startX, startY, target,
                 dx / distance * speed, dy / distance * speed));
+        audio.playPlayerShot();
         playerFireCooldown = FIRE_COOLDOWN;
     }
 
@@ -457,6 +478,9 @@ public class App extends Application {
 						} else if (Math.hypot(bullet.x - bullet.target.getX(), bullet.y - bullet.target.getY())
 										<= bullet.target.getRadius() + PlayerBullet.RADIUS) {
 								bullet.target.damage(1);
+								if (bullet.target.isDead()) {
+								    audio.playEnemyKilled();
+								}
 								bullets.remove();
 						} else if (bullet.life <= 0) {
 								bullets.remove();
@@ -694,6 +718,7 @@ public class App extends Application {
 
     @Override
     public void stop() {
+        if (audio != null) audio.updateBoost(false, 0.0);
         if (backgroundMusic != null) {
             backgroundMusic.stop();
             backgroundMusic.dispose();
