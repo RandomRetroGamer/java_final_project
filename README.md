@@ -34,4 +34,4 @@ hit point. Restart with **R** after the ship is destroyed.
 Background music is "Nebula" by The Grey Room / Density & Time from the
 YouTube Audio Library. Its license allows use in integrated content but
 prohibits distributing the music file separately.
-eq
+eq. Additional background music includes "Tense Drive" by Beardalaxy, "Warp Drive" and "Singularity (Action)" by Vitalezzz, and "Ending" from 5 Chiptunes (Action) by Juhani Junkala (SubspaceAudio), all obtained from OpenGameArt and licensed under Creative Commons Zero (CC0 1.0), which allows unrestricted use, modification, and redistribution without requiring attribution.
